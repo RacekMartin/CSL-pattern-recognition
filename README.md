@@ -39,6 +39,10 @@ Code examples:
 https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/hand_landmarker/python/hand_landmarker.ipynb
 https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/face_landmarker/python/%5BMediaPipe_Python_Tasks%5D_Face_Landmarker.ipynb
 
+Kristy videos:
+https://www.youtube.com/watch?v=OdVza4DcGAE&list=PL2ELPJf0cPwfrUMHc1EKJeUegVtsD78Fy
+https://www.youtube.com/watch?v=hFuf5L15u2o&list=PL2ELPJf0cPwfrUMHc1EKJeUegVtsD78Fy
+
 Comunity:
 https://groups.google.com/g/mediapipe
 https://stackoverflow.com/questions/tagged/mediapipe
@@ -62,6 +66,9 @@ https://www.dictio.info/cs/translate/czj/text/q?slovni_druh=finger
 
 CNN course by 3blue1brown:
 https://www.3blue1brown.com/?topic=neural-networks&lesson=neural-networks
+
+https://www.youtube.com/watch?v=AsNTP8Kwu80
+https://www.youtube.com/watch?v=YCzL96nL7j0
 
 Interesting websites
 https://www.pomuckyproneslysici.cz/online-kurz-znakoveho-jazyka-1-lekce-prstova-abeceda-na-dve-ruce-a/
