@@ -87,6 +87,9 @@ https://scikit-learn.org/stable/getting_started.html
 https://scikit-learn.org/stable/glossary.html#term-fit
 https://scikit-learn.org/stable/auto_examples/model_selection/plot_confusion_matrix.html
 
+PyTorch:
+https://docs.pytorch.org/docs/2.15/generated/torch.nn.LSTM.html#torch.nn.LSTM
+
 The data will be stored as .npz format instead of plain .txt. or common .npy. 
 .npz is a ZIP archive which contains multiple NumPt arrays with different names.
 These will contain data like: timestamp_ms, landmarks coords, handedness_score,
@@ -141,3 +144,9 @@ Dolezite zistenie:
 Deti sa ucia znakovat z pohladu dominantnej ruky. Nie je preto finalny faktor to, aby clovek, s ktorym komunikujes videl
 znak tak ako by ho napisal na papier. Preto mozu pravaci alebo lavaci niektore znaky pre daneho cloveka zobrazit zrkadlovo.
 
+Okrem foriem normalizacii ktore som pouzil vo funkcii frame_features som este pri MLP a LSTM pouzil toto:
+Pri neuronovych sietach sa pred backpropagation pocita gradient descend. Ten na vstupe pouziva hodnoty a vahy.
+Ked sa vsak prst v zavislosti od zapestia pohne ked aj signifikantne, moze ist o zmenu na vstupe o 0,3.
+Ked sa vsak pohne cela ruka oproti stredu ramien, tak moze ist o zmenu hodnoty na vstup o 2.6. Tym by sa gradienty
+pocitali nerovnomerne. Preskaloval som preto vsetky hodnoty ne jendu uroven pomocouu priemeru a smerodatnej ochylky
+cez vsetkych 86 features.
