@@ -18,13 +18,19 @@ People / organisations  I tried contacting
 - Markét Lundáková
 - doc. Ing. Jiří Krejsa, Ph.D
 - divadlo Barka
-
-People to try making connection with:
 - Snajder
-- Krejsa's connections
 - Alfons
-- Terezia Vasilovčík Šustová
 - Tichá Linka
+- Tichý svet
+- Pavel Kucera
+- JAMU
+- Miroslav Hanko
+- Kamila z trojrozmeru
+
+Pozitivne odpovede:
+- Marketa recorded the videos and sent them
+- Kamila seems to be willing to help but isnt really eager to
+- One person from alfons will participate on my recordings during Januray
 
 Here are some usefeull links I came across so far whilst finalising my scripts:
 https://ai.google.dev/edge/api/mediapipe/python/mp/tasks/vision
@@ -38,6 +44,10 @@ https://developers.google.com/edge/mediapipe/solutions/setup_python
 Code examples:
 https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/hand_landmarker/python/hand_landmarker.ipynb
 https://github.com/google-ai-edge/mediapipe-samples/blob/main/examples/face_landmarker/python/%5BMediaPipe_Python_Tasks%5D_Face_Landmarker.ipynb
+
+Kristy videos:
+https://www.youtube.com/watch?v=OdVza4DcGAE&list=PL2ELPJf0cPwfrUMHc1EKJeUegVtsD78Fy
+https://www.youtube.com/watch?v=hFuf5L15u2o&list=PL2ELPJf0cPwfrUMHc1EKJeUegVtsD78Fy
 
 Comunity:
 https://groups.google.com/g/mediapipe
@@ -63,6 +73,9 @@ https://www.dictio.info/cs/translate/czj/text/q?slovni_druh=finger
 CNN course by 3blue1brown:
 https://www.3blue1brown.com/?topic=neural-networks&lesson=neural-networks
 
+https://www.youtube.com/watch?v=AsNTP8Kwu80
+https://www.youtube.com/watch?v=YCzL96nL7j0
+
 Interesting websites
 https://www.pomuckyproneslysici.cz/online-kurz-znakoveho-jazyka-1-lekce-prstova-abeceda-na-dve-ruce-a/
 
@@ -80,6 +93,9 @@ https://scikit-learn.org/stable/getting_started.html
 https://scikit-learn.org/stable/glossary.html#term-fit
 https://scikit-learn.org/stable/auto_examples/model_selection/plot_confusion_matrix.html
 
+PyTorch:
+https://docs.pytorch.org/docs/2.15/generated/torch.nn.LSTM.html#torch.nn.LSTM
+
 The data will be stored as .npz format instead of plain .txt. or common .npy. 
 .npz is a ZIP archive which contains multiple NumPt arrays with different names.
 These will contain data like: timestamp_ms, landmarks coords, handedness_score,
@@ -95,8 +111,6 @@ resolution, handedness, whether the video is mirrored, resolution, fps etc.
 I'm not totally sure how this works, but based on NaN landmark coordinates I can
 segment the video to individual character signings.
 
-*** Poznamky z korespendencie s ludmi:
-
 *** Porovnania, ktore zahrnut do prace:
 - normalizacia podla vzdialenosti oci vs ramien
 - model natrenovany s landmarkmi tvare vs bez
@@ -108,29 +122,92 @@ segment the video to individual character signings.
 - zistenie ci augumentovane data priniesli presnost alebo ju praveze znizili
 
 It might be a good idea to mention bachelor thesis documentation Google's SignGemma model
-```angular2html
 Čo to je: model, nie dataset. Google ho predstavil 28. mája 2025 ako súčasť rodiny modelov Gemma a model prekladá
 znakový jazyk do hovoreného textu. Hoci bol trénovaný na viacerých jazykoch, testovaný a optimalizovaný bol hlavne na
 americkú znakovú reč (ASL) a angličtinu. Podľa článkov používa vision transformer, ktorý sleduje pohyby a tvary rúk
 aj výraz tváre.
-```
-
-*** Command that prints fomrat of .npz files content
-python -c "import numpy as np; d = np.load('data/landmarks/R01_kolo1_stred.npz'); [print(k, d[k].shape) for k in d.files]"
-
-*** How to run skripts
-```angular2html
-python scripts\landmarks_extraction.py --participant R01 --camera stred
-python scripts\landmarks_extraction.py
-
-python scripts\record.py --participant R01 --session 1
-
-python scripts\demonstration\train_mlp.py
-ython scripts\demonstration\live_demo.py
-```
-
 
 Dolezite zistenie:
 Deti sa ucia znakovat z pohladu dominantnej ruky. Nie je preto finalny faktor to, aby clovek, s ktorym komunikujes videl
 znak tak ako by ho napisal na papier. Preto mozu pravaci alebo lavaci niektore znaky pre daneho cloveka zobrazit zrkadlovo.
 
+Okrem foriem normalizacii ktore som pouzil vo funkcii frame_features som este pri MLP a LSTM pouzil toto:
+Pri neuronovych sietach sa pred backpropagation pocita gradient descend. Ten na vstupe pouziva hodnoty a vahy.
+Ked sa vsak prst v zavislosti od zapestia pohne ked aj signifikantne, moze ist o zmenu na vstupe o 0,3.
+Ked sa vsak pohne cela ruka oproti stredu ramien, tak moze ist o zmenu hodnoty na vstup o 2.6. Tym by sa gradienty
+pocitali nerovnomerne. Preskaloval som preto vsetky hodnoty ne jendu uroven pomocouu priemeru a smerodatnej ochylky
+cez vsetkych 86 features.
+
+## How to run the scripts
+
+All commands are run from the repository root with the venv active. `[...]` = optional.
+
+### Recording and extraction
+```powershell
+# Find camera indices and their real fps (no parameters)
+python scripts\camera_check.py
+
+# Quick webcam test of MediaPipe detection (no parameters, q = quit)
+python scripts\landmark_detection_test_script.py
+
+# Record 3 cameras (SPACE = next sign, r = redo, q = quit)
+python scripts\record_new.py --participant F01 --session 1
+#   --mode kolo|slova|dodatok   alphabet and numbers (default) / words / selected signs
+#   --signs S Š Q --repeat 3    only with --mode dodatok
+#   --cams 1 0 2                camera indices: center left right
+#   --videos-dir E:\...         where to save the videos
+#   --allow-missing             test with fewer cameras
+
+# Old recording protocol (R01-R08)
+python scripts\record_old.py --participant R01 --session 1 [--cams 1 0 2] [--seconds 60]
+
+# Landmarks extraction from videos, produces: (.npz), recordings.csv, segments.csv
+python scripts\landmarks_extraction.py
+#   --participant F01      only one person
+#   --camera stred         stred | lava | prava
+#   --videos-dir E:\...    where the videos are
+#   --output-dir E:\...    where landmarks and CSV files go (default: data)
+#   --workers 2            videos processed at once
+#   --dry-run              only count the work and estimate the time
+#   --overwrite            extract again even if .npz exists
+#   --full                 every frame, not only around the signs
+
+# Show what is inside one .npz file
+python -c "import numpy as np; d = np.load('data/landmarks/R01_kolo1_stred.npz'); [print(k, d[k].shape) for k in d.files]"
+```
+
+### Models
+```powershell
+# Check timing of the signs in the segmentation windows
+python scripts\demonstration\check_windows.py [--prefix R]
+
+# MLP: train, evaluate, save models\mlp_v1.joblib
+python scripts\demonstration\train_mlp.py
+
+# MLP predictions -> results\mlp.csv (for graph comparison in jupyter nb)
+python scripts\demonstration\export_mlp.py
+
+# LSTM: train and evaluate (needs a GPU), stores output into results\, models\
+python scripts\demonstration\train_lstm.py --prefix R
+#   --pooling mean|last    how the sign is summarised (default mean)
+#   --end-trim 10          cut frames off the end of each window
+#   --mirror --reverse     augmentation (left-handed, hacek both ways)
+#   --epochs 60            training length
+#   --max-folds 1          quick test on one person
+#   --allow-cpu            run without a GPU
+
+# All experiments at once (on SOPHIE, inside tmux)
+bash scripts/demonstration/run_all.sh
+```
+
+### Demos and results
+```powershell
+# Live demo, MLP (q = quit)
+python scripts\demonstration\live_demo_mlp.py
+
+# Live demo, LSTM (SPACE = show a sign, q = quit); model name from models\ is optional
+python scripts\demonstration\live_demo_lstm.py [lstm_mean_trim0_mirror_reverse.pt]
+
+# Graphs comparing MLP and LSTM
+jupyter notebook notebooks\porovnanie_modelov.ipynb
+```

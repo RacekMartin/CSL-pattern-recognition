@@ -361,8 +361,6 @@ def main():
     parser.add_argument("--cams", type=int, nargs=3, default=[1, 0, 2],
                         metavar=("STRED", "LAVA", "PRAVA"),
                         help="indexy kamery v piradi: center, left, right")
-    parser.add_argument("--mode", choices=["kolo", "slova"], default="kolo",
-                        help="kolo = abeceda a cisla, slova = hlaskovanie slov")
     parser.add_argument("--videos-dir", type=Path, default=RAW_VIDEOS_DIR,
                         help="kam ukladat videa, napr. externy disk")
     parser.add_argument("--allow-missing", action="store_true",
