@@ -33,3 +33,4 @@ mlp_vysledky.txt
 Rozdiely_CZJ_abc.xlsx
 
 __pycache__/
+notebooks/.ipynb_checkpoints/
