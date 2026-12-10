@@ -15,6 +15,10 @@ ROOT = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = ROOT / "data"
 LANDMARKS_DIR = DATA_DIR / "landmarks"
 SEGMENTS_CSV = DATA_DIR / "segments.csv"
+# CSV files with predictions and training history, read later by the notebook
+RESULTS_DIR = ROOT / "results"
+# Final models (weights + everything the live demo needs), one file per run
+MODELS_DIR = ROOT / "models"
 
 # Same window was used for training mlp model
 SHIFT_FRAMES = 15
@@ -34,17 +38,17 @@ LEFT_FLAG = 84
 RIGHT_FLAG = 85
 
 # Model and training settings
-HIDDEN_SIZE = 128       # 128 LSTM boxes
+HIDDEN_SIZE = 128       # size of the LSTM memory (128 numbers)
 LAYER_COUNT = 2         # two layers
-DROPOUT = 0.3           # randomly skip 30% of input
-BATCH_SIZE = 64         # how many signs are processed before backpropagation is performed
+DROPOUT = 0.3           # during training randomly zero 30% of values passed to the next layer
+BATCH_SIZE = 64         # how many signs are processed before the weights are updated
 LEARNING_RATE = 0.001   # step used for calculating new weights
-DEFAULT_EPOCHS = 60     # how many iterations through all the date are done
+DEFAULT_EPOCHS = 60     # how many times is all the training data processed
 
 LOG_EVERY_EPOCHS = 10   # log the progress every 10 epochs
-RANDOM_SEED = 0         # the same random seed used for generating the initial weight values for each epoch
+RANDOM_SEED = 0         # every training starts with the same random weights, so runs can be repeated
 
-# Limits how many GPU cores can PyTorch use when script is run on SOPHIE
+# Limits how many CPU threads can PyTorch use when script is run on SOPHIE
 CPU_THREADS = 4
 
 # Returns content of segments.csv as a dictionary {"R01_kolo1_lava":  [(267, 312, "A"), ...]}
@@ -66,17 +70,19 @@ def load_segments():
 
 
 # Builds one sequence per shown sign
-# Returns 4 values:
+# Returns 5 values:
 #   sequences    - list of sequences, a sequence is a list of frames, a frame is 86 numbers
 #   labels       - performed sign captured by sequence
 #   participants - participant code that performed the sign during the sequence
+#   recordings   - name of the video the sequence comes from, f.e. "R01_kolo1_lava"
 #   skipped      - how many signs were thrown away (for having too few usable frames)
 # people_prefix specifies data of which participants are relevant, f.e. "R" only
-# end_trim_frames represents how many frames should be cut of at the end of each window (zero by default)
+# end_trim_frames represents how many frames should be cut off at the end of each window (zero by default)
 def build_sequences(people_prefix, end_trim_frames):
     sequences = []
     labels = []
     participants = []
+    recordings = []
     skipped = 0
 
     for recording, segments in load_segments().items():
@@ -112,8 +118,9 @@ def build_sequences(people_prefix, end_trim_frames):
             sequences.append(sequence)
             labels.append(label)
             participants.append(participant)
+            recordings.append(recording)
 
-    return sequences, labels, participants, skipped
+    return sequences, labels, participants, recordings, skipped
 
 # Mirrors one frame which represents signs performed by left-handed person
 # The input param frame = 86 numbers and returns 86 augmented values
@@ -123,7 +130,7 @@ def mirror_frame(frame):
 
     for hand in range(2):
         # First hand = 0 - 41
-        # Second hand = 42 - 61
+        # Second hand = 42 - 83
         source_start = hand * HAND_FEATURE_COUNT
         # the left hand becomes the right one and vice versa
         target_start = (1 - hand) * HAND_FEATURE_COUNT
@@ -143,10 +150,10 @@ def mirror_frame(frame):
 
 
 # Does two types of augmentation:
-# - "Háček" in letters "č, ř, š" can be performed both left to right and right ot left
-# - when left-handed person performs the sign, it's coordinates are mirrored
-# Receives on input the 3 lists produced by build_sequences and expands them with
-# the augmented data
+# - "Háček" in letters "č, ě, ř, š" can be performed both left to right and right to left
+# - when left-handed person performs the sign, its coordinates are mirrored
+# Receives on input the 3 lists produced by build_sequences and returns
+# only the new augmented data
 def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
     new_sequences = []
     new_labels = []
@@ -174,7 +181,7 @@ def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
     return new_sequences, new_labels, new_participants
 
 
-# Each sequence consists of different amount of frames. Therefor one table with all sequences is needed.
+# Each sequence consists of different amount of frames. Therefore one table with all sequences is needed.
 # Shorter ones are appended with zeros up to the frame count of the longest sequence.
 # sequences: list of sequences from build_sequences()
 # Returns data[(sign count, longest sequence, 86 frame_features values), ...] and
@@ -263,14 +270,14 @@ class SignLSTM(nn.Module):
         packed_output, (last_hidden, _) = self.lstm(packed)
 
         if self.pooling == "last":
-            average = last_hidden[-1]
+            summary = last_hidden[-1]
         else:
             output, _ = pad_packed_sequence(packed_output, batch_first=True)
             output_sum = output.sum(dim=1)
             real_lengths = lengths.to(output_sum.device).to(torch.float32)
-            average = output_sum / real_lengths.unsqueeze(1)
+            summary = output_sum / real_lengths.unsqueeze(1)
 
-        return self.classifier(self.dropout(average))
+        return self.classifier(self.dropout(summary))
 
 
 # Returns the predicted class id for each sign in data
@@ -305,7 +312,9 @@ def accuracy(true_ids, predicted_ids):
 
 
 # Trains a new network from scratch and keeps the weights from the epoch that was best on the VALIDATION person
-# Returns 3 values: the model with its best weights, the best epoch number, the validation accuracy of that epoch
+# (val_data = None: no validation, the weights after the last epoch are kept - used for the final model)
+# Returns 4 values: the model with its best weights, the best epoch number, the validation accuracy of that epoch
+# and the history [(epoch, loss, validation accuracy), ...] used for the training graph
 def train_model(train_data, train_lengths, train_label_ids,
                 val_data, val_lengths, val_label_ids,
                 class_count, epochs, pooling, device):
@@ -324,11 +333,12 @@ def train_model(train_data, train_lengths, train_label_ids,
     best_accuracy = -1.0
     best_epoch = 0
     best_weights = None
+    history = []
 
     for epoch in range(1, epochs + 1):
         model.train()
 
-        # For ech epoch, process the signs in different order so the LSTM does not learn the order
+        # For each epoch, process the signs in different order so the LSTM does not learn the order
         order = torch.randperm(sample_count).tolist()
         cost_sum = 0.0
         batch_count = 0
@@ -340,16 +350,25 @@ def train_model(train_data, train_lengths, train_label_ids,
             cost = cost_fun(scores, labels_tensor[batch_ids])
 
             optimizer.zero_grad() # erase gradients from previous step
-            cost.backward() # backpropagationn
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0) # explosing gradient problem prevention
+            cost.backward() # backpropagation
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0) # exploding gradient problem prevention
             optimizer.step() # update weights
 
             cost_sum += cost.item()
             batch_count += 1
 
+        # The final model has no validation person, it simply trains for the given number of epochs
+        if val_data is None:
+            best_epoch = epoch
+            best_weights = copy.deepcopy(model.state_dict())
+            if epoch % LOG_EVERY_EPOCHS == 0 or epoch == 1:
+                print(f"    epocha {epoch:3}/{epochs}   loss {cost_sum / batch_count:.4f}")
+            continue
+
         # After every epoch, evaluate LSTM on a person who wasn't included in training data
         val_predictions = predict(model, val_data, val_lengths, device)
         val_accuracy = accuracy(val_label_ids, val_predictions)
+        history.append((epoch, cost_sum / batch_count, val_accuracy))
 
         if val_accuracy > best_accuracy:
             best_accuracy = val_accuracy
@@ -361,7 +380,34 @@ def train_model(train_data, train_lengths, train_label_ids,
                   f"presnosť na validačnom človeku {val_accuracy:.3f}")
 
     model.load_state_dict(best_weights)
-    return model, best_epoch, best_accuracy
+    return model, best_epoch, best_accuracy, history
+
+
+# Trains one network on ALL people and saves it, this is the model for the live demo.
+# There is nobody left to validate on, so the number of epochs is taken from the previous trainings
+def save_final_model(data, lengths, label_ids, class_names, epochs, args, device, model_path):
+    all_ids = list(range(len(label_ids)))
+    mean, std = compute_scaler(data, lengths, all_ids)
+    scaled_data = apply_scaler(data, lengths, mean, std)
+
+    print(f"\nFinal model: training on all people, {epochs} epochs")
+    model, _, _, _ = train_model(scaled_data, lengths, label_ids, None, None, None,
+                                 len(class_names), epochs, args.pooling, device)
+
+    # Weights are moved to CPU, so the file can be opened on a PC without a GPU
+    weights = {}
+    for name, value in model.state_dict().items():
+        weights[name] = value.cpu()
+
+    model_path.parent.mkdir(exist_ok=True)
+    torch.save({"weights": weights,
+                "mean": torch.from_numpy(mean),
+                "std": torch.from_numpy(std),
+                "class_names": class_names,
+                "pooling": args.pooling,
+                "shift_frames": SHIFT_FRAMES,
+                "end_trim": args.end_trim}, model_path)
+    print(f"saved: {model_path}")
 
 
 # Rows = shown sign, columns = what the network said
@@ -380,6 +426,42 @@ def print_confusion_matrix(true_ids, predicted_ids, class_names):
         print(f"{class_names[row]:>5} " + "".join(f"{matrix[row][col]:5}" for col in range(class_count)))
 
 
+# Writes one CSV table, header is the list of column names and rows is a list of rows
+def save_csv(csv_path, header, rows):
+    csv_path.parent.mkdir(exist_ok=True)
+    with open(csv_path, "w", newline="", encoding="utf-8") as csv_file:
+        csv_writer = csv.writer(csv_file)
+        csv_writer.writerow(header)
+        csv_writer.writerows(rows)
+    print(f"saved: {csv_path}")
+
+
+# Chooses the GPU. Without a GPU the script stops, unless --allow-cpu is used
+# Returns the device, or None when the script should stop
+def choose_device(allow_cpu):
+    # safe_gpu picks a GPU which nobody else is using (recommended on SOPHIE).
+    # It has to be called before the first torch.cuda command
+    try:
+        from safe_gpu import safe_gpu
+        safe_gpu.claim_gpus()
+    except ImportError:
+        print("WARNING: safe_gpu is not installed, using the default GPU")
+    except Exception as error:
+        print(f"WARNING: safe_gpu could not get a free GPU: {error}")
+        if not allow_cpu:
+            return None
+
+    if torch.cuda.is_available():
+        print(f"device: {torch.cuda.get_device_name(0)}")
+        return torch.device("cuda")
+
+    if allow_cpu:
+        print("device: CPU")
+        return torch.device("cpu")
+
+    return None
+
+
 def main():
     parser = argparse.ArgumentParser(description="LSTM leave-one-person-out evaluation")
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="training epochs per fold")
@@ -389,22 +471,21 @@ def main():
     parser.add_argument("--end-trim", type=int, default=END_TRIM_FRAMES, help="frames cut off the end of each window")
     parser.add_argument("--mirror", action="store_true", help="add mirrored copies of the training signs")
     parser.add_argument("--reverse", action="store_true", help="add time-reversed copies of the háček signs")
+    parser.add_argument("--allow-cpu", action="store_true", help="run even without a GPU")
     args = parser.parse_args()
 
     start_time = time.perf_counter()
     torch.set_num_threads(CPU_THREADS)
-    if torch.cuda.is_available():
-        device = torch.device("cuda")
-        print(f"device: {torch.cuda.get_device_name(0)}")
-    else:
-        device = torch.device("cpu")
-        print("device: CPU (GPU is not available)")
+    device = choose_device(args.allow_cpu)
+    if device is None:
+        print("ERR: no GPU available, stopping (use --allow-cpu to run on CPU)")
+        raise SystemExit(1)
 
     print(f"settings: people='{args.prefix}'  pooling={args.pooling}  mirror={args.mirror}  reverse={args.reverse}  "
           f"shift={SHIFT_FRAMES}  end_trim={args.end_trim}  epochs={args.epochs}")
 
     # Prepare data for training and evaluation
-    sequences, labels, participants, skipped = build_sequences(args.prefix, args.end_trim)
+    sequences, labels, participants, recordings, skipped = build_sequences(args.prefix, args.end_trim)
     original_count = len(sequences)
 
     # Augmented copies are added at the end (is_augmented tells them apart from the real recordings)
@@ -421,12 +502,12 @@ def main():
     label_ids = []
     for label in labels:
         label_ids.append(class_names.index(label))
-    print(f"augmented sings count: {original_count} (+{len(new_sequences)})   class count: {len(class_names)}   "
+    print(f"signs: {original_count} (+{len(new_sequences)} augmented)   class count: {len(class_names)}   "
           f"people: {len(set(participants))}   dropped: {skipped}   longest sign (frames): {data.shape[1]}")
 
     people = sorted(set(participants))
     if len(people) < 3:
-        print("ERR: at least three peaople are necessary")
+        print("ERR: at least three people are necessary")
         return
 
     folds = people
@@ -436,6 +517,9 @@ def main():
     all_true = []
     all_predicted = []
     person_accuracies = []
+    prediction_rows = []    # [person, recording, shown sign, predicted sign]
+    history_rows = []       # [person, epoch, loss, validation accuracy]
+    best_epochs = []        # used to choose the number of epochs of the final model
     for person in folds:
         # The next person in the list is the validation person
         validation_person = people[(people.index(person) + 1) % len(people)]
@@ -453,7 +537,7 @@ def main():
             else:
                 train_ids.append(i)
 
-        print(f"\n[{person}] test (sings): {len(test_ids)}   validation ({validation_person}): {len(val_ids)}   "
+        print(f"\n[{person}] test (signs): {len(test_ids)}   validation ({validation_person}): {len(val_ids)}   "
               f"training: {len(train_ids)}")
         mean, std = compute_scaler(data, lengths, train_ids)
         scaled_data = apply_scaler(data, lengths, mean, std)
@@ -471,11 +555,12 @@ def main():
             test_label_ids.append(label_ids[i])
 
         # Train new LSTM
-        model, best_epoch, best_val_accuracy = train_model(
+        model, best_epoch, best_val_accuracy, history = train_model(
             scaled_data[train_ids], lengths[train_ids], train_label_ids,
             scaled_data[val_ids], lengths[val_ids], val_label_ids,
             len(class_names), args.epochs, args.pooling, device)
 
+        best_epochs.append(best_epoch)
         predicted_ids = predict(model, scaled_data[test_ids], lengths[test_ids], device)
         person_accuracy = accuracy(test_label_ids, predicted_ids)
         person_accuracies.append(person_accuracy)
@@ -483,6 +568,11 @@ def main():
         for k in range(len(test_ids)):
             all_true.append(test_label_ids[k])
             all_predicted.append(predicted_ids[k])
+            # Test signs are never augmented, so recordings[test_ids[k]] exists
+            prediction_rows.append([person, recordings[test_ids[k]],
+                                    class_names[test_label_ids[k]], class_names[predicted_ids[k]]])
+        for epoch, loss, val_accuracy in history:
+            history_rows.append([person, epoch, f"{loss:.5f}", f"{val_accuracy:.5f}"])
         print(f"  [{person}] best epoch {best_epoch} (validation {best_val_accuracy:.3f})   "
               f"sign accuracy: {person_accuracy:.3f}")
 
@@ -500,7 +590,7 @@ def main():
 
     person_std = (squared_sum / len(person_accuracies)) ** 0.5
 
-    print(f"Meaon over people: {person_mean:.3f} ± {person_std:.3f}   (every person has the same weight)")
+    print(f"Mean over people: {person_mean:.3f} ± {person_std:.3f}   (every person has the same weight)")
 
     print("\nsign accuracy:")
     for class_id in range(len(class_names)):
@@ -515,6 +605,25 @@ def main():
             print(f"  {class_names[class_id]:>3}: {right / shown:.3f}  ({right}/{shown})")
 
     print_confusion_matrix(all_true, all_predicted, class_names)
+
+    # Name of this run, f.e. "lstm_mean_trim0_mirror_reverse"
+    run_name = f"lstm_{args.pooling}_trim{args.end_trim}"
+    if args.mirror:
+        run_name += "_mirror"
+    if args.reverse:
+        run_name += "_reverse"
+    if args.max_folds > 0:
+        run_name += "_smoketest"
+    save_csv(RESULTS_DIR / f"{run_name}.csv", ["person", "recording", "sign", "predicted"], prediction_rows)
+    save_csv(RESULTS_DIR / f"history_{run_name}.csv", ["person", "epoch", "loss", "val_accuracy"], history_rows)
+
+    epoch_sum = 0
+    for value in best_epochs:
+        epoch_sum += value
+    final_epochs = round(epoch_sum / len(best_epochs))
+    save_final_model(data, lengths, label_ids, class_names, final_epochs, args, device,
+                     MODELS_DIR / f"{run_name}.pt")
+
     print(f"\nrun time: {(time.perf_counter() - start_time) / 60:.1f} min")
 
 

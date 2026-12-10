@@ -1,5 +1,8 @@
 import argparse
 import csv
+import ctypes
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from pathlib import Path
 
 import time
@@ -18,6 +21,8 @@ LANDMARKS_DIR = DATA_DIR / "landmarks"
 # CSV file paths
 RECORDINGS_CSV = DATA_DIR / "recordings.csv"
 SEGMENTS_CSV = DATA_DIR / "segments.csv"
+# Log of finished and failed videos, kept on C: so it survives a disconnected external disk
+LOG_PATH = DATA_DIR / "extraction_log.txt"
 # Hands, Face and Pose model paths
 MODELS_DIR = ROOT / "models"
 
@@ -45,8 +50,21 @@ POSE_LEFT_WRIST = POSE_IDX.index(15)
 POSE_RIGHT_WRIST = POSE_IDX.index(16)
 MIN_WRIST_VISIBILITY = 0.5
 
-# Print progress every 300 frames to know if extraction is going well
+# Print progress every 300 processed frames to know if extraction is going well
 PROGRESS_EVERY_FRAMES = 300
+
+# Only frames around the shown signs are processed (the long pauses are skipped)
+# 15 frames = 0.5 s before the prompt, 30 frames = 1 s after the sign (training window ends at +15)
+FRAMES_BEFORE_SIGN = 15
+FRAMES_AFTER_SIGN = 30
+# If the video ends this many frames (or more) too early, the result is not saved
+MAX_MISSING_FRAMES = 30
+# After a failure the remaining videos are tried again, e.g. when the disk was disconnected
+MAX_ATTEMPTS = 3
+WAIT_BEFORE_RETRY_S = 60
+# Used only for the time estimate printed by --dry-run (processed / skipped frames per second)
+ESTIMATED_EXTRACT_FPS = 10.5
+ESTIMATED_SKIP_FPS = 100.0
 
 # Within face landmarks, I'm only interested in lips and refference points
 lip_points = set()
@@ -225,7 +243,7 @@ def face_to_array(face_result):
 """
 Decides into which slot each detected hand belongs
 
-This function is called only when pose landmarks is unbale to differentiate 
+This function is called only when pose landmarks is unbale to differentiate
 hands with at lest 50% certainty. Function Uses MediaPipe's left/right labels
 
 Returns one slot per detected hand
@@ -312,9 +330,26 @@ def assign_slots(hand_result, pose, pose_vis):
 
     return slots
 
-# Runs detection on every frame of one video
+# Returns one True/False per video frame: True = the frame is close to a shown sign and will be processed
+def wanted_frames(segments, frame_count, process_everything):
+    wanted = np.zeros(frame_count, dtype=bool)
+
+    if process_everything:
+        for frame in range(frame_count):
+            wanted[frame] = True
+        return wanted
+
+    for start, end, label in segments:
+        first = max(start - FRAMES_BEFORE_SIGN, 0)
+        last = min(end + FRAMES_AFTER_SIGN, frame_count)
+        for frame in range(first, last):
+            wanted[frame] = True
+
+    return wanted
+
+# Runs detection on the wanted frames of one video, the other frames stay NaN
 # Returns a dictionary with all arrays that go into the .npz file
-def extract_video(video_path, timestamps_ms):
+def extract_video(video_path, timestamps_ms, wanted):
     frame_count = len(timestamps_ms)
 
     # One row per frame, initialize arrays with NaN values
@@ -336,9 +371,20 @@ def extract_video(video_path, timestamps_ms):
     previous_timestamp_ms = -1
     start_time = time.perf_counter()
 
+    wanted_count = int(np.count_nonzero(wanted))
+    processed_count = 0
+
     frame_index = 0
     while frame_index < frame_count:
-        read_successfully, frame = video.read()
+        # grab() only moves to the next frame, retrieve() converts it into an image
+        if not video.grab():
+            break
+
+        if not wanted[frame_index]:
+            frame_index += 1
+            continue
+
+        read_successfully, frame = video.retrieve()
         if not read_successfully:
             break
 
@@ -363,17 +409,22 @@ def extract_video(video_path, timestamps_ms):
         face[frame_index] = face_to_array(face_result)
 
         frame_index += 1
+        processed_count += 1
 
-        # Print progress every 300 frames
-        if frame_index % PROGRESS_EVERY_FRAMES == 0:
+        # Print progress every 300 processed frames
+        if processed_count % PROGRESS_EVERY_FRAMES == 0:
             elapsed_s = time.perf_counter() - start_time
-            frames_per_s = frame_index / elapsed_s
-            remaining_min = (frame_count - frame_index) / frames_per_s / 60
-            print(f"    {frame_index:5}/{frame_count} snímok   {frames_per_s:4.1f} snímok/s   "
-                  f"zostáva {remaining_min:4.1f} min")
+            frames_per_s = processed_count / elapsed_s
+            remaining_min = (wanted_count - processed_count) / frames_per_s / 60
+            print(f"    {video_path.stem}: {processed_count:5}/{wanted_count} snímok   "
+                  f"{frames_per_s:4.1f} snímok/s   zostáva {remaining_min:4.1f} min", flush=True)
+
+    # A video that ends too early (disconnected disk, damaged file) must not be saved as finished
+    if frame_count - frame_index >= MAX_MISSING_FRAMES:
+        raise IOError(f"{video_path.name}: only {frame_index} of {frame_count} frames could be read")
 
     # The video must have exactly as many frames as frames.csv has rows
-    extra_frame_exists, _ = video.read()
+    extra_frame_exists = video.grab()
     if frame_index < frame_count or extra_frame_exists:
         print(f"WARNING: {video_path.name}: video and frames.csv have different frame counts")
 
@@ -387,6 +438,7 @@ def extract_video(video_path, timestamps_ms):
 
     return {
         "timestamps_ms": timestamps_ms,
+        "processed": wanted,
         "hands": hands,
         "hands_world": hands_world,
         "hands_score": hands_score,
@@ -464,6 +516,81 @@ def find_rounds(videos_dir, participant_filter):
 
     return prefixes
 
+# Prints a message and appends it to the log file
+def log(message):
+    line = f"{time.strftime('%d.%m. %H:%M:%S')}  {message}"
+    print(line, flush=True)
+    try:
+        LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with open(LOG_PATH, "a", encoding="utf-8") as log_file:
+            log_file.write(line + "\n")
+    except OSError:
+        pass
+
+# Tells Windows not to fall asleep while this program is running
+def keep_computer_awake():
+    if os.name == "nt":
+        ES_CONTINUOUS = 0x80000000
+        ES_SYSTEM_REQUIRED = 0x00000001
+        ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
+
+# Extracts one video and saves its .npz. With --workers this function runs in a separate process
+# Returns width, height and fps of the video
+def extract_one(task):
+    arrays = extract_video(task["video_path"], task["timestamps_ms"], task["wanted"])
+    save_npz(task["npz_path"], arrays)
+    return arrays["width"], arrays["height"], arrays["fps"]
+
+# Writes the rows of one finished recording into recordings.csv and segments.csv
+def write_tables(task, width, height, fps):
+    recording = task["recording"]
+    recording_row = [recording, task["participant"], task["video_path"].name, task["type"], task["camera"],
+                     width, height, f"{fps:.2f}", 0, POSE_MODEL_NAME, mp.__version__, ""]
+    update_csv(task["recordings_csv"], RECORDINGS_HEADER, recording, [recording_row])
+
+    segment_rows = []
+    for start, end, label in task["segments"]:
+        segment_rows.append([recording, start, end, label, "prompt"])
+    update_csv(task["segments_csv"], SEGMENTS_HEADER, recording, segment_rows)
+
+# Extracts all tasks, in one process or in several processes at once
+# Returns the list of tasks which failed
+def run_tasks(tasks, workers):
+    failed = []
+    done_count = 0
+
+    if workers == 1:
+        for task in tasks:
+            log(f"{task['recording']}: extracting")
+            try:
+                width, height, fps = extract_one(task)
+                write_tables(task, width, height, fps)
+                done_count += 1
+                log(f"{task['recording']}: DONE ({done_count}/{len(tasks)})")
+            except Exception as error:
+                log(f"{task['recording']}: FAILED - {error}")
+                failed.append(task)
+        return failed
+
+    # Several videos at once, the csv tables are written only here in the main process
+    with ProcessPoolExecutor(max_workers=workers) as pool:
+        future_tasks = {}
+        for task in tasks:
+            future_tasks[pool.submit(extract_one, task)] = task
+
+        for future in as_completed(future_tasks):
+            task = future_tasks[future]
+            try:
+                width, height, fps = future.result()
+                write_tables(task, width, height, fps)
+                done_count += 1
+                log(f"{task['recording']}: DONE ({done_count}/{len(tasks)})")
+            except Exception as error:
+                log(f"{task['recording']}: FAILED - {error}")
+                failed.append(task)
+
+    return failed
+
 def main():
     parser = argparse.ArgumentParser(description="Extracts MediaPipe landmarks from recorded videos")
     parser.add_argument("--participant", help="only this participant, e.g. R04 (default: all)")
@@ -473,6 +600,9 @@ def main():
                         help="where the recorded videos are, e.g. external disk")
     parser.add_argument("--output-dir", type=Path, default=DATA_DIR,
                         help="where landmarks/ and the csv tables go, e.g. external disk")
+    parser.add_argument("--workers", type=int, default=1, help="how many videos are processed at once")
+    parser.add_argument("--full", action="store_true", help="process every frame, not only around the signs")
+    parser.add_argument("--dry-run", action="store_true", help="only count the work and estimate the time")
 
     args = parser.parse_args()
 
@@ -493,61 +623,96 @@ def main():
         print("ERR: no recordings found")
         return
 
-    total_count = len(prefixes) * len(cameras)
-    current_number = 0
+    keep_computer_awake()
     run_start_time = time.perf_counter()
 
-    # Iterate through each recording round
+    # Every round is read only once
+    frame_times = {}
+    events = {}
     for prefix in prefixes:
-        frame_times = load_frame_times(videos_dir / f"{prefix}_frames.csv")
-        events = load_events(videos_dir / f"{prefix}_events.csv")
-        participant = prefix.split("_")[0]
+        try:
+            frame_times[prefix] = load_frame_times(videos_dir / f"{prefix}_frames.csv")
+            events[prefix] = load_events(videos_dir / f"{prefix}_events.csv")
+        except (OSError, ValueError, KeyError) as error:
+            log(f"{prefix}: FAILED to read csv files - {error}")
 
-        # differentiate between "kolo" and "round"
-        round_name = prefix.split("_")[1]
-        recording_type = round_name.rstrip("0123456789")
+    # Collect the videos that still have to be extracted
+    # All "stred" videos go first, so one complete camera is ready as soon as possible
+    tasks = []
+    done_before = 0
+    total_frames = 0
+    wanted_total = 0
+    for camera in cameras:
+        for prefix in prefixes:
+            if prefix not in events:
+                continue
 
-        # Iterate through each camera
-        for camera in cameras:
-            current_number += 1
+            participant = prefix.split("_")[0]
+            # differentiate between "kolo" and "round"
+            round_name = prefix.split("_")[1]
             recording = f"{prefix}_{camera}"
             video_path = videos_dir / f"{recording}.avi"
             npz_path = landmarks_dir / f"{recording}.npz"
-            timestamps_ms = frame_times[camera]
+            timestamps_ms = frame_times[prefix][camera]
 
             if not video_path.exists():
-                print(f"ERR: {video_path.name} doesn't exist, skipping")
+                log(f"ERR: {video_path.name} doesn't exist, skipping")
+                continue
+            if len(timestamps_ms) < 2:
+                log(f"ERR: {recording}: no frame times, skipping")
                 continue
 
-            # Extract landmarks and store results or skip if already done
-            if (npz_path.exists()) and (not args.overwrite):
-                print(f"[{current_number}/{total_count}] {recording}: already extracted")
-                with np.load(npz_path) as stored:
-                    width = int(stored["width"])
-                    height = int(stored["height"])
-                    fps = float(stored["fps"])
-            else:
-                print(f"[{current_number}/{total_count}] {recording}: "
-                      f"extracting {len(timestamps_ms)} frames")
-                arrays = extract_video(video_path, timestamps_ms)
-                save_npz(npz_path, arrays)
-                width = arrays["width"]
-                height = arrays["height"]
-                fps = arrays["fps"]
+            segments = events_to_segments(events[prefix], timestamps_ms)
+            task = {
+                "recording": recording,
+                "participant": participant,
+                "type": round_name.rstrip("0123456789"),
+                "camera": camera,
+                "video_path": video_path,
+                "npz_path": npz_path,
+                "timestamps_ms": timestamps_ms,
+                "segments": segments,
+                "recordings_csv": recordings_csv,
+                "segments_csv": segments_csv,
+            }
 
-            # Update recordings and segments csv files
-            recording_row = [recording, participant, video_path.name, recording_type, camera,
-                             width, height, f"{fps:.2f}", 0, POSE_MODEL_NAME, mp.__version__, ""]
-            update_csv(recordings_csv, RECORDINGS_HEADER, recording, [recording_row])
+            # Skip what is already done, only make sure it is written in the csv tables
+            if npz_path.exists() and (not args.overwrite):
+                done_before += 1
+                if not args.dry_run:
+                    with np.load(npz_path) as stored:
+                        width = int(stored["width"])
+                        height = int(stored["height"])
+                        fps = float(stored["fps"])
+                    write_tables(task, width, height, fps)
+                continue
 
-            segment_rows = []
-            for start, end, label in events_to_segments(events, timestamps_ms):
-                segment_rows.append([recording, start, end, label, "prompt"])
-            update_csv(segments_csv, SEGMENTS_HEADER, recording, segment_rows)
+            task["wanted"] = wanted_frames(segments, len(timestamps_ms), args.full)
+            total_frames += len(timestamps_ms)
+            wanted_total += int(np.count_nonzero(task["wanted"]))
+            tasks.append(task)
 
-    run_min = (time.perf_counter() - run_start_time) / 60
-    print(f"Done in {run_min:.1f} min")
+    hours = (wanted_total / ESTIMATED_EXTRACT_FPS + (total_frames - wanted_total) / ESTIMATED_SKIP_FPS) / 3600
+    print(f"rounds: {len(prefixes)}   already extracted videos: {done_before}   videos to extract: {len(tasks)}")
+    print(f"frames in these videos: {total_frames}   frames to process: {wanted_total}")
+    print(f"estimated time with 1 worker: {hours:.1f} h  (rough guess, more workers are faster)")
+    if args.dry_run:
+        return
 
+    # Try, and when something fails, try the failed videos again
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        if not tasks:
+            break
+        if attempt > 1:
+            log(f"attempt {attempt}: {len(tasks)} videos left, waiting {WAIT_BEFORE_RETRY_S} s")
+            time.sleep(WAIT_BEFORE_RETRY_S)
+        tasks = run_tasks(tasks, args.workers)
+
+    run_h = (time.perf_counter() - run_start_time) / 3600
+    if tasks:
+        log(f"FINISHED with {len(tasks)} failed videos after {run_h:.1f} h - run the same command again")
+    else:
+        log(f"FINISHED, everything extracted in {run_h:.1f} h")
 
 
 if __name__ == "__main__":

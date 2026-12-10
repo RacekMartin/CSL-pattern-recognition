@@ -26,5 +26,10 @@ requirements.txt
 .venv/
 models/
 data/
-~$hrávanie kamarátov – postup.docx
-Nahrávanie kamarátov – postup.docx
+logs/
+results/
+codes_names.csv
+mlp_vysledky.txt
+Rozdiely_CZJ_abc.xlsx
+
+__pycache__/
