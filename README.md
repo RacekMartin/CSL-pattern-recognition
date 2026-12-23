@@ -113,10 +113,10 @@ segment the video to individual character signings.
 
 *** Porovnania, ktore zahrnut do prace:
 - normalizacia podla vzdialenosti oci vs ramien
-- model natrenovany s landmarkmi tvare vs bez
+- model natrenovany s landmarkmi tvare vs bez - toto robit nebudem lebo respondenti neotvaraju usta pri znakovani
 - dosiahnuta presnost obojrucnej abecedy vs jednorucnej u Snajdera
-- Transformer vs LSTM -> transformer pada, mam malo dat
-- predtrenovanie na amateroch + finetuning na profikoch vs bez predtrenovania -> pada, mam malo dat
+- Transformer vs LSTM -> transformer pada, mam malo dat, Claude navrhol nejaky jednoduchy transformer
+- predtrenovanie na amateroch + finetuning na profikoch vs bez predtrenovania -> jednoduchy transformer
 - predtrenovanie na ASL vs finetuning na profikoch vs bez predtrenovania -> Kaggle ASL dataset, profikov nemam iba 
   mix amaterof a mierne pokrocilych
 - zistenie ci augumentovane data priniesli presnost alebo ju praveze znizili

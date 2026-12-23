@@ -3,6 +3,7 @@ import copy
 import csv
 import time
 from pathlib import Path
+from typing import Optional, Sequence
 
 import numpy as np
 import torch
@@ -149,11 +150,11 @@ def mirror_frame(frame):
     return mirrored
 
 
-# Does two types of augmentation:
-# - "Háček" in letters "č, ě, ř, š" can be performed both left to right and right to left
-# - when left-handed person performs the sign, its coordinates are mirrored
-# Receives on input the 3 lists produced by build_sequences and returns
-# only the new augmented data
+# Does three types of augmentation:
+# - Letters with a caron ("č, ě, ř, š") can be performed in either direction
+# - When left-handed person performs the sign, its coordinates are mirrored
+# - Combination of the two mentioned above
+# Receives on input the 3 lists produced by build_sequences and returns augmented data
 def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
     new_sequences = []
     new_labels = []
@@ -178,10 +179,19 @@ def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
             new_labels.append(labels[i])
             new_participants.append(participants[i])
 
+        if use_mirror and use_reverse and labels[i] in HACEK_SIGNS:
+            mirrored_reversed_sequence = []
+            for t in range(len(sequences[i]) - 1, -1, -1):
+                mirrored_reversed_sequence.append(mirror_frame(sequences[i][t]))
+
+            new_sequences.append(mirrored_reversed_sequence)
+            new_labels.append(labels[i])
+            new_participants.append(participants[i])
+
     return new_sequences, new_labels, new_participants
 
 
-# Each sequence consists of different amount of frames. Therefore one table with all sequences is needed.
+# Each sequence consists of a different number of frames. Therefore, one table with all sequences is needed.
 # Shorter ones are appended with zeros up to the frame count of the longest sequence.
 # sequences: list of sequences from build_sequences()
 # Returns data[(sign count, longest sequence, 86 frame_features values), ...] and
@@ -315,9 +325,10 @@ def accuracy(true_ids, predicted_ids):
 # (val_data = None: no validation, the weights after the last epoch are kept - used for the final model)
 # Returns 4 values: the model with its best weights, the best epoch number, the validation accuracy of that epoch
 # and the history [(epoch, loss, validation accuracy), ...] used for the training graph
-def train_model(train_data, train_lengths, train_label_ids,
-                val_data, val_lengths, val_label_ids,
-                class_count, epochs, pooling, device):
+def train_model(train_data: np.ndarray, train_lengths: np.ndarray, train_label_ids: Sequence[int],
+                val_data: Optional[np.ndarray], val_lengths: Optional[np.ndarray],
+                val_label_ids: Optional[Sequence[int]], class_count: int, epochs: int,
+                pooling: str, device: torch.device):
     # Initializes the random number generator for initial values
     torch.manual_seed(RANDOM_SEED)
 
@@ -366,6 +377,8 @@ def train_model(train_data, train_lengths, train_label_ids,
             continue
 
         # After every epoch, evaluate LSTM on a person who wasn't included in training data
+        assert val_lengths is not None
+        assert val_label_ids is not None
         val_predictions = predict(model, val_data, val_lengths, device)
         val_accuracy = accuracy(val_label_ids, val_predictions)
         history.append((epoch, cost_sum / batch_count, val_accuracy))
@@ -442,14 +455,17 @@ def choose_device(allow_cpu):
     # safe_gpu picks a GPU which nobody else is using (recommended on SOPHIE).
     # It has to be called before the first torch.cuda command
     try:
-        from safe_gpu import safe_gpu
-        safe_gpu.claim_gpus()
+        import safe_gpu
     except ImportError:
+        safe_gpu = None
         print("WARNING: safe_gpu is not installed, using the default GPU")
-    except Exception as error:
-        print(f"WARNING: safe_gpu could not get a free GPU: {error}")
-        if not allow_cpu:
-            return None
+    else:
+        try:
+            safe_gpu.claim_gpus()
+        except Exception as error:
+            print(f"WARNING: safe_gpu could not get a free GPU: {error}")
+            if not allow_cpu:
+                return None
 
     if torch.cuda.is_available():
         print(f"device: {torch.cuda.get_device_name(0)}")
@@ -463,6 +479,8 @@ def choose_device(allow_cpu):
 
 
 def main():
+    global RANDOM_SEED
+
     parser = argparse.ArgumentParser(description="LSTM leave-one-person-out evaluation")
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="training epochs per fold")
     parser.add_argument("--max-folds", type=int, default=0, help="only the first N people (0 = everyone), for a quick test")
@@ -472,7 +490,11 @@ def main():
     parser.add_argument("--mirror", action="store_true", help="add mirrored copies of the training signs")
     parser.add_argument("--reverse", action="store_true", help="add time-reversed copies of the háček signs")
     parser.add_argument("--allow-cpu", action="store_true", help="run even without a GPU")
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED, help="random seed")
+    parser.add_argument("--no-model", action="store_true", help="skip the final model")
+
     args = parser.parse_args()
+    RANDOM_SEED = args.seed
 
     start_time = time.perf_counter()
     torch.set_num_threads(CPU_THREADS)
@@ -565,12 +587,28 @@ def main():
         person_accuracy = accuracy(test_label_ids, predicted_ids)
         person_accuracies.append(person_accuracy)
 
+        # E2: mirrored test - simulates left-handed person
+        mirrored_sequences = []
+        for i in test_ids:
+            mirrored_sign = []
+            for t in range(len(sequences[i])):
+                mirrored_sign.append(mirror_frame(sequences[i][t]))
+            mirrored_sequences.append(mirrored_sign)
+
+        mirrored_data, mirrored_lengths = pad_sequences(mirrored_sequences)
+        # scaled with the same mean and std as the normal test signs
+        mirrored_data = apply_scaler(mirrored_data, mirrored_lengths, mean, std)
+        mirrored_ids = predict(model, mirrored_data, mirrored_lengths, device)
+        print(f"  [{person}] mirrored accuracy: {accuracy(test_label_ids, mirrored_ids):.3f}")
+
         for k in range(len(test_ids)):
             all_true.append(test_label_ids[k])
             all_predicted.append(predicted_ids[k])
             # Test signs are never augmented, so recordings[test_ids[k]] exists
             prediction_rows.append([person, recordings[test_ids[k]],
-                                    class_names[test_label_ids[k]], class_names[predicted_ids[k]]])
+                                    class_names[test_label_ids[k]],
+                                    class_names[predicted_ids[k]],
+                                    class_names[mirrored_ids[k]]])
         for epoch, loss, val_accuracy in history:
             history_rows.append([person, epoch, f"{loss:.5f}", f"{val_accuracy:.5f}"])
         print(f"  [{person}] best epoch {best_epoch} (validation {best_val_accuracy:.3f})   "
@@ -614,15 +652,19 @@ def main():
         run_name += "_reverse"
     if args.max_folds > 0:
         run_name += "_smoketest"
-    save_csv(RESULTS_DIR / f"{run_name}.csv", ["person", "recording", "sign", "predicted"], prediction_rows)
+
+    run_name += f"_seed{args.seed}"
+
+    save_csv(RESULTS_DIR / f"{run_name}.csv", ["person", "recording", "sign", "predicted", "predicted_mirrored"], prediction_rows)
     save_csv(RESULTS_DIR / f"history_{run_name}.csv", ["person", "epoch", "loss", "val_accuracy"], history_rows)
 
-    epoch_sum = 0
-    for value in best_epochs:
-        epoch_sum += value
-    final_epochs = round(epoch_sum / len(best_epochs))
-    save_final_model(data, lengths, label_ids, class_names, final_epochs, args, device,
-                     MODELS_DIR / f"{run_name}.pt")
+    if not args.no_model:
+        epoch_sum = 0
+        for value in best_epochs:
+            epoch_sum += value
+        final_epochs = round(epoch_sum / len(best_epochs))
+        save_final_model(data, lengths, label_ids, class_names, final_epochs, args, device,
+                         MODELS_DIR / f"{run_name}.pt")
 
     print(f"\nrun time: {(time.perf_counter() - start_time) / 60:.1f} min")
 
