@@ -138,6 +138,15 @@ Ked sa vsak pohne cela ruka oproti stredu ramien, tak moze ist o zmenu hodnoty n
 pocitali nerovnomerne. Preskaloval som preto vsetky hodnoty ne jendu uroven pomocouu priemeru a smerodatnej ochylky
 cez vsetkych 86 features.
 
+LSTM zistenia
+MLP a LSTM modely som trenoval na malom datasete ludi, ktori odznakovali iba par znakov. Sice LSTM dosiahol lepsie 
+vysledky pri dynamickych znakoch, no vsimol som si, ze velmi velku rolu hra pozicia ukazaneho znaku. Ked som znak C 
+ukazal presne v strede hrudnika, tak bol spravne klasifikovanz s confidency circa 80 %. Ked som vsak tento znak ukazal
+mierne vpravo, teda tak ako mi je to prirodzene, tak bol identifikovany ako uplne iny znak - R.
+Toto ma zakocilo pretoze pre ukazanie C clovek potrebuje iba jednu ruku, zatial co pre R obe. Tieto znaky nvyse vyzeraju
+uplne inak. Dospel som k teorii, ze to moze byt sposobene moc malym datasetom, pricom siet sa naucila naozaj konkretne
+dataily. Myslim ze pri vacsej vzorke ludi by sa tieto imperfections stratili, uvidime po dokonceni zberu datasetu.
+
 ## How to run the scripts
 
 All commands are run from the repository root with the venv active. `[...]` = optional.
@@ -211,3 +220,27 @@ python scripts\demonstration\live_demo_lstm.py [lstm_mean_trim0_mirror_reverse.p
 # Graphs comparing MLP and LSTM
 jupyter notebook notebooks\porovnanie_modelov.ipynb
 ```
+
+### SOPHIE and TMUX
+```powershell
+# WSL Ubuntu login
+ssh -i ~/.ssh/bp-vut xracekm00@sophie1.fit.vutbr.cz
+
+# Poweshell login
+ssh -i $env:USERPROFILE\.ssh\bp-vut xracekm00@sophie1.fit.vutbr.cz
+
+# TMUX new session
+tmux new -s <name>
+
+# TMUX session reconnect
+tmux attach -t <name>
+
+# Run scripts inside TMUX
+cd ~/bakalarka
+source venv/bin/activate
+python scripts/demonstration/<script_name>
+
+```
+Skratkou ctrl+b sa stanie nieco ako ked vo VIMe zadas dvojbodku. Po stlaceni pismena D sa viez odpojit.
+To ze si v TMUXE vidis zelenym pasikom dole.
+

@@ -4,6 +4,8 @@ from pathlib import Path
 
 import numpy as np
 
+import sys
+sys.path.append(str(Path(__file__).resolve().parent.parent))
 from features import frame_features
 
 ROOT = Path(__file__).resolve().parent.parent.parent

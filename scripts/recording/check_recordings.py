@@ -3,7 +3,7 @@ import csv
 from pathlib import Path
 import numpy as np
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 RAW_VIDEOS_DIR = ROOT / "data" / "raw_videos"
 
 CAMERA_NAMES = ["stred", "lava", "prava"]
