@@ -10,8 +10,9 @@ To create a detector object there are 2 things needed - model and options.
 """
 
 # Package paths which include models
-FACE_MODEL_PATH = r"C:\VUT_bakalarka\code\CSL-pattern-recognition\models\face_landmarker.task"
-HAND_MODEL_PATH = r"C:\VUT_bakalarka\code\CSL-pattern-recognition\models\hand_landmarker.task"
+ROOT = Path(__file__).resolve().parent.parent.parent
+FACE_MODEL_PATH = str(ROOT / "models" / "face_landmarker.task")
+HAND_MODEL_PATH = str(ROOT / "models" / "hand_landmarker.task")
 
 # Visual effects connecting landmarks on video
 HAND_CONNECTIONS = vision.HandLandmarksConnections.HAND_CONNECTIONS

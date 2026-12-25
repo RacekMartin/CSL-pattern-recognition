@@ -11,6 +11,8 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 import joblib
 
+import sys
+sys.path.append(str(Path(__file__).resolve().parent.parent))
 from features import frame_features
 
 # Directory paths

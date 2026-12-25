@@ -18,7 +18,7 @@ import numpy as np
 # openCv is unable to display characters like "á"
 from PIL import Image, ImageDraw, ImageFont
 
-ROOT = Path(__file__).resolve().parent.parent
+ROOT = Path(__file__).resolve().parent.parent.parent
 RAW_VIDEOS_DIR = ROOT / "data" / "raw_videos"
 CAMERA_COUNT = 3
 

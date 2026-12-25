@@ -3,22 +3,23 @@ import copy
 import csv
 import time
 from pathlib import Path
+from typing import Optional, Sequence
 
 import numpy as np
 import torch
 from torch import nn
 from torch.nn.utils.rnn import pack_padded_sequence, pad_packed_sequence
 
+import sys
+sys.path.append(str(Path(__file__).resolve().parent.parent))
 from features import frame_features
 
 ROOT = Path(__file__).resolve().parent.parent.parent
 DATA_DIR = ROOT / "data"
 LANDMARKS_DIR = DATA_DIR / "landmarks"
 SEGMENTS_CSV = DATA_DIR / "segments.csv"
-# CSV files with predictions and training history, read later by the notebook
-RESULTS_DIR = ROOT / "results"
-# Final models (weights + everything the live demo needs), one file per run
-MODELS_DIR = ROOT / "models"
+# Everything one run produces goes into one folder (--out-dir), run_experiments.py chooses it
+DEFAULT_OUT_DIR = ROOT / "results" / "runs" / "manual"
 
 # Same window was used for training mlp model
 SHIFT_FRAMES = 15
@@ -44,6 +45,9 @@ DROPOUT = 0.3           # during training randomly zero 30% of values passed to 
 BATCH_SIZE = 64         # how many signs are processed before the weights are updated
 LEARNING_RATE = 0.001   # step used for calculating new weights
 DEFAULT_EPOCHS = 60     # how many times is all the training data processed
+
+# The sign is recognised again from only the first 5 %, 10 %, ... 100 % of its frames
+PERCENTS = list(range(5, 101, 5))
 
 LOG_EVERY_EPOCHS = 10   # log the progress every 10 epochs
 RANDOM_SEED = 0         # every training starts with the same random weights, so runs can be repeated
@@ -149,11 +153,11 @@ def mirror_frame(frame):
     return mirrored
 
 
-# Does two types of augmentation:
-# - "Háček" in letters "č, ě, ř, š" can be performed both left to right and right to left
-# - when left-handed person performs the sign, its coordinates are mirrored
-# Receives on input the 3 lists produced by build_sequences and returns
-# only the new augmented data
+# Does three types of augmentation:
+# - Letters with a caron ("č, ě, ř, š") can be performed in either direction
+# - When left-handed person performs the sign, its coordinates are mirrored
+# - Combination of the two mentioned above
+# Receives on input the 3 lists produced by build_sequences and returns augmented data
 def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
     new_sequences = []
     new_labels = []
@@ -178,10 +182,19 @@ def make_augmented(sequences, labels, participants, use_mirror, use_reverse):
             new_labels.append(labels[i])
             new_participants.append(participants[i])
 
+        if use_mirror and use_reverse and labels[i] in HACEK_SIGNS:
+            mirrored_reversed_sequence = []
+            for t in range(len(sequences[i]) - 1, -1, -1):
+                mirrored_reversed_sequence.append(mirror_frame(sequences[i][t]))
+
+            new_sequences.append(mirrored_reversed_sequence)
+            new_labels.append(labels[i])
+            new_participants.append(participants[i])
+
     return new_sequences, new_labels, new_participants
 
 
-# Each sequence consists of different amount of frames. Therefore one table with all sequences is needed.
+# Each sequence consists of a different number of frames. Therefore, one table with all sequences is needed.
 # Shorter ones are appended with zeros up to the frame count of the longest sequence.
 # sequences: list of sequences from build_sequences()
 # Returns data[(sign count, longest sequence, 86 frame_features values), ...] and
@@ -301,6 +314,50 @@ def predict(model, data, lengths, device):
     return predictions
 
 
+# Returns one weight per class for the loss function, rarer signs get a bigger weight.
+# Needed because of augmentation: a háček sign ends up in the training data twice as often as other signs
+def compute_class_weights(label_ids, class_count):
+    counts = [0] * class_count
+    for label_id in label_ids:
+        counts[label_id] += 1
+
+    weights = []
+    for class_id in range(class_count):
+        weights.append(len(label_ids) / (class_count * counts[class_id]))
+
+    return weights
+
+
+# Predicts every sign from only the first part of its frames, f.e. 40 % of them.
+# The LSTM reads frames in order, so its output at frame k depends only on frames 0..k
+# Returns a list: for every percent a list of predicted class ids
+def predict_from_beginning(model, data, lengths, device, percents):
+    model.eval()
+    data_tensor = torch.from_numpy(data).to(device)
+
+    predictions = []
+    for _ in percents:
+        predictions.append([])
+
+    with torch.no_grad():
+        # output: (sign count, longest sequence, 128) = the LSTM answer after every frame
+        output, _ = model.lstm(data_tensor)
+        output = output.cpu()    # picking single frames is much faster in normal memory
+        for p in range(len(percents)):
+            summaries = []
+            for i in range(len(data)):
+                frame_count = max(1, round(lengths[i] * percents[p] / 100))
+                if model.pooling == "last":
+                    summaries.append(output[i][frame_count - 1])
+                else:
+                    summaries.append(output[i][:frame_count].mean(dim=0))
+
+            scores = model.classifier(torch.stack(summaries).to(device))
+            predictions[p] = scores.argmax(dim=1).tolist()
+
+    return predictions
+
+
 # Calculates the share of signs that LSTM model classified correctly
 def accuracy(true_ids, predicted_ids):
     correct = 0
@@ -315,14 +372,19 @@ def accuracy(true_ids, predicted_ids):
 # (val_data = None: no validation, the weights after the last epoch are kept - used for the final model)
 # Returns 4 values: the model with its best weights, the best epoch number, the validation accuracy of that epoch
 # and the history [(epoch, loss, validation accuracy), ...] used for the training graph
-def train_model(train_data, train_lengths, train_label_ids,
-                val_data, val_lengths, val_label_ids,
-                class_count, epochs, pooling, device):
+def train_model(train_data: np.ndarray, train_lengths: np.ndarray, train_label_ids: Sequence[int],
+                val_data: Optional[np.ndarray], val_lengths: Optional[np.ndarray],
+                val_label_ids: Optional[Sequence[int]], class_count: int, epochs: int,
+                pooling: str, balance: bool, device: torch.device):
     # Initializes the random number generator for initial values
     torch.manual_seed(RANDOM_SEED)
 
     model = SignLSTM(class_count, pooling).to(device)
-    cost_fun = nn.CrossEntropyLoss()
+    if balance:
+        class_weights = compute_class_weights(train_label_ids, class_count)
+        cost_fun = nn.CrossEntropyLoss(weight=torch.tensor(class_weights, dtype=torch.float32).to(device))
+    else:
+        cost_fun = nn.CrossEntropyLoss()
     optimizer = torch.optim.Adam(model.parameters(), lr=LEARNING_RATE)
 
     data_tensor = torch.from_numpy(train_data).to(device)
@@ -366,6 +428,8 @@ def train_model(train_data, train_lengths, train_label_ids,
             continue
 
         # After every epoch, evaluate LSTM on a person who wasn't included in training data
+        assert val_lengths is not None
+        assert val_label_ids is not None
         val_predictions = predict(model, val_data, val_lengths, device)
         val_accuracy = accuracy(val_label_ids, val_predictions)
         history.append((epoch, cost_sum / batch_count, val_accuracy))
@@ -392,14 +456,14 @@ def save_final_model(data, lengths, label_ids, class_names, epochs, args, device
 
     print(f"\nFinal model: training on all people, {epochs} epochs")
     model, _, _, _ = train_model(scaled_data, lengths, label_ids, None, None, None,
-                                 len(class_names), epochs, args.pooling, device)
+                                 len(class_names), epochs, args.pooling, args.balance, device)
 
     # Weights are moved to CPU, so the file can be opened on a PC without a GPU
     weights = {}
     for name, value in model.state_dict().items():
         weights[name] = value.cpu()
 
-    model_path.parent.mkdir(exist_ok=True)
+    model_path.parent.mkdir(parents=True, exist_ok=True)
     torch.save({"weights": weights,
                 "mean": torch.from_numpy(mean),
                 "std": torch.from_numpy(std),
@@ -442,14 +506,17 @@ def choose_device(allow_cpu):
     # safe_gpu picks a GPU which nobody else is using (recommended on SOPHIE).
     # It has to be called before the first torch.cuda command
     try:
-        from safe_gpu import safe_gpu
-        safe_gpu.claim_gpus()
+        import safe_gpu
     except ImportError:
+        safe_gpu = None
         print("WARNING: safe_gpu is not installed, using the default GPU")
-    except Exception as error:
-        print(f"WARNING: safe_gpu could not get a free GPU: {error}")
-        if not allow_cpu:
-            return None
+    else:
+        try:
+            safe_gpu.claim_gpus()
+        except Exception as error:
+            print(f"WARNING: safe_gpu could not get a free GPU: {error}")
+            if not allow_cpu:
+                return None
 
     if torch.cuda.is_available():
         print(f"device: {torch.cuda.get_device_name(0)}")
@@ -463,6 +530,8 @@ def choose_device(allow_cpu):
 
 
 def main():
+    global RANDOM_SEED
+
     parser = argparse.ArgumentParser(description="LSTM leave-one-person-out evaluation")
     parser.add_argument("--epochs", type=int, default=DEFAULT_EPOCHS, help="training epochs per fold")
     parser.add_argument("--max-folds", type=int, default=0, help="only the first N people (0 = everyone), for a quick test")
@@ -471,8 +540,14 @@ def main():
     parser.add_argument("--end-trim", type=int, default=END_TRIM_FRAMES, help="frames cut off the end of each window")
     parser.add_argument("--mirror", action="store_true", help="add mirrored copies of the training signs")
     parser.add_argument("--reverse", action="store_true", help="add time-reversed copies of the háček signs")
+    parser.add_argument("--balance", action="store_true", help="give every sign the same weight in training")
+    parser.add_argument("--out-dir", default=str(DEFAULT_OUT_DIR), help="folder for the files of this run")
     parser.add_argument("--allow-cpu", action="store_true", help="run even without a GPU")
+    parser.add_argument("--seed", type=int, default=RANDOM_SEED, help="random seed")
+    parser.add_argument("--no-model", action="store_true", help="skip the final model")
+
     args = parser.parse_args()
+    RANDOM_SEED = args.seed
 
     start_time = time.perf_counter()
     torch.set_num_threads(CPU_THREADS)
@@ -482,7 +557,7 @@ def main():
         raise SystemExit(1)
 
     print(f"settings: people='{args.prefix}'  pooling={args.pooling}  mirror={args.mirror}  reverse={args.reverse}  "
-          f"shift={SHIFT_FRAMES}  end_trim={args.end_trim}  epochs={args.epochs}")
+          f"balance={args.balance}  shift={SHIFT_FRAMES}  end_trim={args.end_trim}  epochs={args.epochs}")
 
     # Prepare data for training and evaluation
     sequences, labels, participants, recordings, skipped = build_sequences(args.prefix, args.end_trim)
@@ -517,7 +592,8 @@ def main():
     all_true = []
     all_predicted = []
     person_accuracies = []
-    prediction_rows = []    # [person, recording, shown sign, predicted sign]
+    prediction_rows = []    # [person, recording, shown sign, predicted, predicted_mirrored, predicted_reversed]
+    over_time_counts = {}   # (percent, sign) -> [correct, total]
     history_rows = []       # [person, epoch, loss, validation accuracy]
     best_epochs = []        # used to choose the number of epochs of the final model
     for person in folds:
@@ -558,19 +634,69 @@ def main():
         model, best_epoch, best_val_accuracy, history = train_model(
             scaled_data[train_ids], lengths[train_ids], train_label_ids,
             scaled_data[val_ids], lengths[val_ids], val_label_ids,
-            len(class_names), args.epochs, args.pooling, device)
+            len(class_names), args.epochs, args.pooling, args.balance, device)
 
         best_epochs.append(best_epoch)
         predicted_ids = predict(model, scaled_data[test_ids], lengths[test_ids], device)
         person_accuracy = accuracy(test_label_ids, predicted_ids)
         person_accuracies.append(person_accuracy)
 
+        # Mirrored test - simulates left-handed person
+        mirrored_sequences = []
+        for i in test_ids:
+            mirrored_sign = []
+            for t in range(len(sequences[i])):
+                mirrored_sign.append(mirror_frame(sequences[i][t]))
+            mirrored_sequences.append(mirrored_sign)
+
+        mirrored_data, mirrored_lengths = pad_sequences(mirrored_sequences)
+        # scaled with the same mean and std as the normal test signs
+        mirrored_data = apply_scaler(mirrored_data, mirrored_lengths, mean, std)
+        mirrored_ids = predict(model, mirrored_data, mirrored_lengths, device)
+        print(f"  [{person}] mirrored accuracy: {accuracy(test_label_ids, mirrored_ids):.3f}")
+
+        # Reversed test - háček signs with the movement played backwards
+        hacek_ids = []
+        for i in test_ids:
+            if labels[i] in HACEK_SIGNS:
+                hacek_ids.append(i)
+
+        reversed_guess = {}    # sign index -> predicted class id
+        if hacek_ids:
+            reversed_sequences = []
+            for i in hacek_ids:
+                reversed_sequences.append(sequences[i][::-1])
+
+            reversed_data, reversed_lengths = pad_sequences(reversed_sequences)
+            reversed_data = apply_scaler(reversed_data, reversed_lengths, mean, std)
+            reversed_ids = predict(model, reversed_data, reversed_lengths, device)
+            for k in range(len(hacek_ids)):
+                reversed_guess[hacek_ids[k]] = reversed_ids[k]
+
+        # How many signs are already right after the first X % of frames
+        beginning_ids = predict_from_beginning(model, scaled_data[test_ids], lengths[test_ids],
+                                               device, PERCENTS)
+        for p in range(len(PERCENTS)):
+            for k in range(len(test_ids)):
+                key = (PERCENTS[p], class_names[test_label_ids[k]])
+                if key not in over_time_counts:
+                    over_time_counts[key] = [0, 0]
+                if beginning_ids[p][k] == test_label_ids[k]:
+                    over_time_counts[key][0] += 1
+                over_time_counts[key][1] += 1
+
         for k in range(len(test_ids)):
             all_true.append(test_label_ids[k])
             all_predicted.append(predicted_ids[k])
             # Test signs are never augmented, so recordings[test_ids[k]] exists
+            reversed_name = ""    # only háček signs have a reversed test
+            if test_ids[k] in reversed_guess:
+                reversed_name = class_names[reversed_guess[test_ids[k]]]
             prediction_rows.append([person, recordings[test_ids[k]],
-                                    class_names[test_label_ids[k]], class_names[predicted_ids[k]]])
+                                    class_names[test_label_ids[k]],
+                                    class_names[predicted_ids[k]],
+                                    class_names[mirrored_ids[k]],
+                                    reversed_name])
         for epoch, loss, val_accuracy in history:
             history_rows.append([person, epoch, f"{loss:.5f}", f"{val_accuracy:.5f}"])
         print(f"  [{person}] best epoch {best_epoch} (validation {best_val_accuracy:.3f})   "
@@ -606,23 +732,25 @@ def main():
 
     print_confusion_matrix(all_true, all_predicted, class_names)
 
-    # Name of this run, f.e. "lstm_mean_trim0_mirror_reverse"
-    run_name = f"lstm_{args.pooling}_trim{args.end_trim}"
-    if args.mirror:
-        run_name += "_mirror"
-    if args.reverse:
-        run_name += "_reverse"
-    if args.max_folds > 0:
-        run_name += "_smoketest"
-    save_csv(RESULTS_DIR / f"{run_name}.csv", ["person", "recording", "sign", "predicted"], prediction_rows)
-    save_csv(RESULTS_DIR / f"history_{run_name}.csv", ["person", "epoch", "loss", "val_accuracy"], history_rows)
+    over_time_rows = []
+    for (percent, sign), (correct, total) in over_time_counts.items():
+        over_time_rows.append([percent, sign, correct, total])
 
-    epoch_sum = 0
-    for value in best_epochs:
-        epoch_sum += value
-    final_epochs = round(epoch_sum / len(best_epochs))
-    save_final_model(data, lengths, label_ids, class_names, final_epochs, args, device,
-                     MODELS_DIR / f"{run_name}.pt")
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    save_csv(out_dir / "predictions.csv",
+             ["person", "recording", "sign", "predicted", "predicted_mirrored", "predicted_reversed"],
+             prediction_rows)
+    save_csv(out_dir / "history.csv", ["person", "epoch", "loss", "val_accuracy"], history_rows)
+    save_csv(out_dir / "over_time.csv", ["percent", "sign", "correct", "total"], over_time_rows)
+
+    if not args.no_model:
+        epoch_sum = 0
+        for value in best_epochs:
+            epoch_sum += value
+        final_epochs = round(epoch_sum / len(best_epochs))
+        save_final_model(data, lengths, label_ids, class_names, final_epochs, args, device,
+                         out_dir / "model.pt")
 
     print(f"\nrun time: {(time.perf_counter() - start_time) / 60:.1f} min")
 

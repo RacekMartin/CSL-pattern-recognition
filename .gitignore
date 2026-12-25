@@ -29,8 +29,9 @@ data/
 logs/
 results/
 codes_names.csv
-mlp_vysledky.txt
+results/mlp_vysledky.txt
 Rozdiely_CZJ_abc.xlsx
+recording_quality.csv
 
 __pycache__/
 notebooks/.ipynb_checkpoints/

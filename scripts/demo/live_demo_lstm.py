@@ -10,16 +10,18 @@ import torch
 ROOT = Path(__file__).resolve().parent.parent.parent
 SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 MODELS_DIR = ROOT / "models"
-DEFAULT_MODEL_NAME = "lstm_mean_trim0.pt"
+DEFAULT_MODEL_NAME = "lstm_final.pt"
 
 sys.path.append(str(SCRIPTS_DIR))
+sys.path.append(str(SCRIPTS_DIR / "extraction"))
+sys.path.append(str(SCRIPTS_DIR / "training"))
 from features import frame_features
-from landmarks_extraction import create_detectors, hands_to_arrays, pose_to_arrays
+from extraction.landmarks_extraction import create_detectors, hands_to_arrays, pose_to_arrays
 
 # Drawing and names of the signs are the same as in the MLP demo
 from live_demo_mlp import draw_hands, DISPLAY_NAMES
 # The network and its settings are the same as during training
-from train_lstm import SignLSTM, MIN_SEQUENCE_FRAMES
+from training.train_lstm import SignLSTM, MIN_SEQUENCE_FRAMES
 
 # Constants to make code more readable
 CAMERA_INDEX = 0

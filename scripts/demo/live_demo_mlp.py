@@ -15,8 +15,9 @@ SCRIPTS_DIR = Path(__file__).resolve().parent.parent
 MODEL_PATH = ROOT / "models" / "mlp_v1.joblib"
 
 sys.path.append(str(SCRIPTS_DIR))
+sys.path.append(str(SCRIPTS_DIR / "extraction"))
 from features import frame_features
-from landmarks_extraction import create_detectors, hands_to_arrays, pose_to_arrays
+from extraction.landmarks_extraction import create_detectors, hands_to_arrays, pose_to_arrays
 
 # Constants to make code more readable
 CAMERA_INDEX = 0
