@@ -147,6 +147,19 @@ Toto ma zakocilo pretoze pre ukazanie C clovek potrebuje iba jednu ruku, zatial 
 uplne inak. Dospel som k teorii, ze to moze byt sposobene moc malym datasetom, pricom siet sa naucila naozaj konkretne
 dataily. Myslim ze pri vacsej vzorke ludi by sa tieto imperfections stratili, uvidime po dokonceni zberu datasetu.
 
+Nebudem testovat tvar respektive pery. Vo videach od skusenych signerov: marketa, kristy, dictio, vsetci pro znakovani
+abecedy otvaraju prislusne aj usta. Tychto videi mam vsak malo a z dobrovolnikov to nikto nerobil, ani pri znaku CH,
+pri ktorom som ich vyslovene vyzyval, aby to robili. Ak to neskor uzname za vhodne, tak to mozeme otestovat, ale mam
+vela napadov, nad ktorymi ma zmysel vykonavat experimenty a su omnoho prinosnejsie. Spomenul by som ale v praci, preco
+som sa rozhodol tento krok neurobit.
+
+Niektore varianty znakov som prebral od Markety, ktoru mozno povazovat za najmenej doveryhodny zdroj, kedze nemam
+ziadne informacie o jej konkretnymi skusenostami so znakovanim. Vsimol som si vsak, ze existuju vseobecne 2 sposobz ako
+pri prstovej abecede CZJ spravit dlzen. Niektore z tychto variant chybali pri dictiu aj ked mali staticku verziu alebo
+prave naopak. Rovnako som si vsimol aj pri amateroch ale aj pri videach ci uz z dictia, youtube alebo markety, ze sem
+tam sa stane ze pravak ukaze znak tak, akoby som pvoedal, ze ho ukaze lavak alebo naopak. CZJ nie je kodifikovany
+jazyk. Preto tuto variantu znaku, povazujem za spravnu a urcite by jej znakujuci clovek pochopil.
+
 ## How to run the scripts
 
 All commands are run from the repository root with the venv active. `[...]` = optional.
