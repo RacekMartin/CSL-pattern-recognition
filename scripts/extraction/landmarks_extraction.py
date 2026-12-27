@@ -21,6 +21,14 @@ LANDMARKS_DIR = DATA_DIR / "landmarks"
 # CSV file paths
 RECORDINGS_CSV = DATA_DIR / "recordings.csv"
 SEGMENTS_CSV = DATA_DIR / "segments.csv"
+# External videos
+EXTERNAL_DIR = DATA_DIR / "external"
+EXTERNAL_VIDEOS_DIR = EXTERNAL_DIR / "videos"
+EXTERNAL_LANDMARKS_DIR = EXTERNAL_DIR / "landmarks"
+EXTERNAL_CSV = EXTERNAL_DIR / "external_segments.csv"
+# Dictio videos
+DICTIO_DIR = Path(r"E:\bakalarka\dictio")
+DICTIO_CSV = EXTERNAL_DIR / "dictio_vyber.csv"
 # Log of finished and failed videos, kept on C: so it survives a disconnected external disk
 LOG_PATH = DATA_DIR / "extraction_log.txt"
 # Hands, Face and Pose model paths
@@ -161,6 +169,25 @@ def load_events(csv_path):
             })
 
     return events
+
+# Reads external_segments.csv
+# Returns {(video_name, crop, mirrored): [(start_frame, end_frame, label), ...]}
+def load_external_segments(csv_path):
+    groups = {}
+
+    with open(csv_path, "r", newline="", encoding="utf-8-sig") as csv_file:
+        csv_reader = csv.DictReader(csv_file)
+        for row in csv_reader:
+            mirrored = (row["zrkadlene"] == "1")
+            key = (row["video"], row["vyrez"], mirrored)
+
+            if key not in groups:
+                groups[key] = []
+
+            segment = (int(row["start_frame"]), int(row["end_frame"]), row["label"])
+            groups[key].append(segment)
+
+    return groups
 
 # Runs all 3 detectors on one frame and returns results
 def detect_frame(detectors, frame_bgr, timestamp_ms):
@@ -330,7 +357,7 @@ def assign_slots(hand_result, pose, pose_vis):
 
     return slots
 
-# Returns one True/False per video frame: True = the frame is close to a shown sign and will be processed
+# Returns boolean per video frame: True = the frame is close to a shown sign and will be processed
 def wanted_frames(segments, frame_count, process_everything):
     wanted = np.zeros(frame_count, dtype=bool)
 
@@ -347,9 +374,25 @@ def wanted_frames(segments, frame_count, process_everything):
 
     return wanted
 
-# Runs detection on the wanted frames of one video, the other frames stay NaN
+# Used for external videos
+# Cuts out one half of the frame and un-mirrors
+# crop parameter represents what part of the frame is relevant (whole, left half, right half)
+def prepare_frame(frame, crop, mirrored):
+    half_width = frame.shape[1] // 2
+
+    if crop == "lava":
+        frame = frame[:, :half_width]
+    elif crop == "prava":
+        frame = frame[:, half_width:]
+
+    if mirrored:
+        frame = cv2.flip(frame, 1)
+
+    return frame
+
+# Runs detection on the wanted frames (segments) of one video, the other frames stay NaN
 # Returns a dictionary with all arrays that go into the .npz file
-def extract_video(video_path, timestamps_ms, wanted):
+def extract_video(video_path, timestamps_ms, wanted, crop="cele", mirrored=False):
     frame_count = len(timestamps_ms)
 
     # One row per frame, initialize arrays with NaN values
@@ -387,6 +430,11 @@ def extract_video(video_path, timestamps_ms, wanted):
         read_successfully, frame = video.retrieve()
         if not read_successfully:
             break
+
+        # External videos are cropped / un-mirrored, width and height must match the new image
+        frame = prepare_frame(frame, crop, mirrored)
+        height = frame.shape[0]
+        width = frame.shape[1]
 
         # MediaPipe needs milliseconds parameter as progressively increasing integer value
         timestamp_ms = int(round(timestamps_ms[frame_index]))
@@ -534,15 +582,22 @@ def keep_computer_awake():
         ES_SYSTEM_REQUIRED = 0x00000001
         ctypes.windll.kernel32.SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED)
 
-# Extracts one video and saves its .npz. With --workers this function runs in a separate process
+# Extracts one video and saves its .npz
+# With --workers this function runs in a separate process
 # Returns width, height and fps of the video
 def extract_one(task):
-    arrays = extract_video(task["video_path"], task["timestamps_ms"], task["wanted"])
+    arrays = extract_video(task["video_path"], task["timestamps_ms"], task["wanted"], task.get("crop", "cele"), task.get("mirrored", False))
     save_npz(task["npz_path"], arrays)
     return arrays["width"], arrays["height"], arrays["fps"]
 
 # Writes the rows of one finished recording into recordings.csv and segments.csv
+# If the script is used for landmarks extraction upon external videos from youtube
+# nothing is written
 def write_tables(task, width, height, fps):
+    # External videos are not written into the tables, used for testing purposes only
+    if task.get("external", False):
+        return
+
     recording = task["recording"]
     recording_row = [recording, task["participant"], task["video_path"].name, task["type"], task["camera"],
                      width, height, f"{fps:.2f}", 0, POSE_MODEL_NAME, mp.__version__, ""]
@@ -591,6 +646,121 @@ def run_tasks(tasks, workers):
 
     return failed
 
+# Builds one task for every group of external_segments.csv which still has to be extracted
+def find_external_tasks(overwrite, process_everything):
+    tasks = []
+    groups = load_external_segments(EXTERNAL_CSV)
+
+    for key in groups:
+        video_name, crop, mirrored = key
+        segments = groups[key]
+        recording = f"{Path(video_name).stem}_{crop}"
+        video_path = EXTERNAL_VIDEOS_DIR / video_name
+        npz_path = EXTERNAL_LANDMARKS_DIR / f"{recording}.npz"
+
+        if not video_path.exists():
+            log(f"ERR: {video_name} doesn't exist, skipping")
+            continue
+        if npz_path.exists() and (not overwrite):
+            continue
+
+        video = cv2.VideoCapture(str(video_path))
+        frame_count = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = video.get(cv2.CAP_PROP_FPS)
+        video.release()
+
+        # These videos have no frames.csv, frame times are computed from fps
+        timestamps_ms = np.zeros(frame_count, dtype=np.float64)
+        for frame in range(frame_count):
+            timestamps_ms[frame] = frame * 1000 / fps
+
+        task = {
+            "recording": recording,
+            "video_path": video_path,
+            "npz_path": npz_path,
+            "timestamps_ms": timestamps_ms,
+            "wanted": wanted_frames(segments, frame_count, process_everything),
+            "crop": crop,
+            "mirrored": mirrored,
+            "external": True,
+        }
+        tasks.append(task)
+
+    return tasks
+
+# Builds one task for every Dictio video which still has to be extracted
+def find_dictio_tasks(overwrite):
+    # {file name: full path, ...} of all videos in the folder and its subfolders
+    video_paths = {}
+    for video in DICTIO_DIR.rglob("*.mp4"):
+        video_paths[video.name] = video
+
+    tasks = []
+    with open(DICTIO_CSV, "r", newline="", encoding="utf-8-sig") as csv_file:
+        csv_reader = csv.DictReader(csv_file)
+        for row in csv_reader:
+            if row["zdroj"] != "Dictio":
+                continue
+
+            # Every row has a front and a side video
+            for video_name in row["video_predne"], row["video_bocne"]:
+                if video_name == "":
+                    continue
+                if video_name not in video_paths:
+                    log(f"ERR: {video_name} doesn't exist, skipping")
+                    continue
+
+                recording = f"{Path(video_name).stem}_cele"
+                npz_path = EXTERNAL_LANDMARKS_DIR / f"{recording}.npz"
+                if npz_path.exists() and (not overwrite):
+                    continue
+
+                video = cv2.VideoCapture(str(video_paths[video_name]))
+                frame_count = int(video.get(cv2.CAP_PROP_FRAME_COUNT))
+                fps = video.get(cv2.CAP_PROP_FPS)
+                video.release()
+
+                if frame_count < 2 or fps <= 0:
+                    log(f"ERR: {video_name} can't be read, skipping")
+                    continue
+
+                # Just like other external videos, there's no frames.csv, frame times are computed from fps instead
+                timestamps_ms = np.zeros(frame_count, dtype=np.float64)
+                for frame in range(frame_count):
+                    timestamps_ms[frame] = frame * 1000 / fps
+
+                task = {
+                    "recording": recording,
+                    "video_path": video_paths[video_name],
+                    "npz_path": npz_path,
+                    "timestamps_ms": timestamps_ms,
+                    # One video is one sign, so all frames are processed
+                    "wanted": wanted_frames([], frame_count, True),
+                    "external": True,
+                }
+                tasks.append(task)
+
+    return tasks
+
+# Runs all tasks, tries the failed ones again and logs the result
+def run_with_retries(tasks, workers):
+    run_start_time = time.perf_counter()
+
+    # Try and when something fails try again
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        if not tasks:
+            break
+        if attempt > 1:
+            log(f"attempt {attempt}: {len(tasks)} videos left, waiting {WAIT_BEFORE_RETRY_S} s")
+            time.sleep(WAIT_BEFORE_RETRY_S)
+        tasks = run_tasks(tasks, workers)
+
+    run_h = (time.perf_counter() - run_start_time) / 3600
+    if tasks:
+        log(f"FINISHED with {len(tasks)} failed videos after {run_h:.1f} h - run the same command again")
+    else:
+        log(f"FINISHED, everything extracted in {run_h:.1f} h")
+
 def main():
     parser = argparse.ArgumentParser(description="Extracts MediaPipe landmarks from recorded videos")
     parser.add_argument("--participant", help="only this participant, e.g. R04 (default: all)")
@@ -603,8 +773,19 @@ def main():
     parser.add_argument("--workers", type=int, default=1, help="how many videos are processed at once")
     parser.add_argument("--full", action="store_true", help="process every frame, not only around the signs")
     parser.add_argument("--dry-run", action="store_true", help="only count the work and estimate the time")
+    parser.add_argument("--external", action="store_true", help="extract the videos of external_segments.csv")
 
     args = parser.parse_args()
+
+    if args.external:
+        EXTERNAL_LANDMARKS_DIR.mkdir(parents=True, exist_ok=True)
+        tasks = find_external_tasks(args.overwrite, args.full)
+        tasks = tasks + find_dictio_tasks(args.overwrite)
+        print(f"external videos to extract: {len(tasks)}")
+        if not args.dry_run:
+            keep_computer_awake()
+            run_with_retries(tasks, args.workers)
+        return
 
     videos_dir = args.videos_dir
     output_dir = args.output_dir
@@ -624,7 +805,6 @@ def main():
         return
 
     keep_computer_awake()
-    run_start_time = time.perf_counter()
 
     # Every round is read only once
     frame_times = {}
@@ -699,20 +879,7 @@ def main():
     if args.dry_run:
         return
 
-    # Try, and when something fails, try the failed videos again
-    for attempt in range(1, MAX_ATTEMPTS + 1):
-        if not tasks:
-            break
-        if attempt > 1:
-            log(f"attempt {attempt}: {len(tasks)} videos left, waiting {WAIT_BEFORE_RETRY_S} s")
-            time.sleep(WAIT_BEFORE_RETRY_S)
-        tasks = run_tasks(tasks, args.workers)
-
-    run_h = (time.perf_counter() - run_start_time) / 3600
-    if tasks:
-        log(f"FINISHED with {len(tasks)} failed videos after {run_h:.1f} h - run the same command again")
-    else:
-        log(f"FINISHED, everything extracted in {run_h:.1f} h")
+    run_with_retries(tasks, args.workers)
 
 
 if __name__ == "__main__":
