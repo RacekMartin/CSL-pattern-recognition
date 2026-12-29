@@ -1,6 +1,7 @@
 import cv2
 import mediapipe as mp
 from mediapipe.tasks.python import vision
+from pathlib import Path
 
 import time
 import numpy as np
@@ -121,7 +122,7 @@ def draw_landmarks(frame, hand_results, face_results):
             cv2.line(frame, start, end, (255, 0, 0), 1)
 
 # Main loop
-web_cam = cv2.VideoCapture(0)
+web_cam = cv2.VideoCapture(2)
 
 if not web_cam.isOpened():
     print("Camera connection wasn't established")

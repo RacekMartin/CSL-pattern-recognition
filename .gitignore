@@ -31,7 +31,7 @@ results/
 codes_names.csv
 results/mlp_vysledky.txt
 Rozdiely_CZJ_abc.xlsx
-recording_quality.csv
+results/recording_quality.csv
 
 __pycache__/
 notebooks/.ipynb_checkpoints/

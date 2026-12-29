@@ -257,8 +257,8 @@ def apply_scaler(data, lengths, mean, std):
 
 class SignLSTM(nn.Module):
     # LSTM produces 128 values * 45 frames for each sign, which has to be reduced into 128 values
-    # and later on these 128 are connected to the 17 detected signs. That's what pooling is good for.
-    # Two ways of pooling that is implemented:
+    # Moreover these 128 values are later converted to the 17 detected signs (That's what pooling is good for)
+    # Two implemented ways of pooling:
     #    "mean" = average of the LSTM output over all frames,
     #    "last" = the state after the last frame
     def __init__(self, class_count, pooling):
@@ -313,6 +313,18 @@ def predict(model, data, lengths, device):
 
     return predictions
 
+
+# Returns for each sign a list of probabilities
+def predict_probabilities(model, data, lengths, device):
+    model.eval()
+    data_tensor = torch.from_numpy(data).to(device)
+    lengths_tensor = torch.from_numpy(lengths)
+
+    with torch.no_grad():
+        scores = model(data_tensor, lengths_tensor)
+        probabilities = torch.softmax(scores, dim=1)
+
+    return probabilities.cpu().tolist()
 
 # Returns one weight per class for the loss function, rarer signs get a bigger weight.
 # Needed because of augmentation: a háček sign ends up in the training data twice as often as other signs
@@ -638,6 +650,7 @@ def main():
 
         best_epochs.append(best_epoch)
         predicted_ids = predict(model, scaled_data[test_ids], lengths[test_ids], device)
+        probabilities = predict_probabilities(model, scaled_data[test_ids], lengths[test_ids], device)
         person_accuracy = accuracy(test_label_ids, predicted_ids)
         person_accuracies.append(person_accuracy)
 
@@ -690,13 +703,19 @@ def main():
             all_predicted.append(predicted_ids[k])
             # Test signs are never augmented, so recordings[test_ids[k]] exists
             reversed_name = ""    # only háček signs have a reversed test
+
             if test_ids[k] in reversed_guess:
                 reversed_name = class_names[reversed_guess[test_ids[k]]]
-            prediction_rows.append([person, recordings[test_ids[k]],
-                                    class_names[test_label_ids[k]],
-                                    class_names[predicted_ids[k]],
-                                    class_names[mirrored_ids[k]],
-                                    reversed_name])
+
+            row = [person, recordings[test_ids[k]],
+                   class_names[test_label_ids[k]],
+                   class_names[predicted_ids[k]],
+                   class_names[mirrored_ids[k]],
+                   reversed_name]
+            for value in probabilities[k]:
+                row.append(f"{value:.5f}")
+            prediction_rows.append(row)
+
         for epoch, loss, val_accuracy in history:
             history_rows.append([person, epoch, f"{loss:.5f}", f"{val_accuracy:.5f}"])
         print(f"  [{person}] best epoch {best_epoch} (validation {best_val_accuracy:.3f})   "
@@ -738,9 +757,10 @@ def main():
 
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    save_csv(out_dir / "predictions.csv",
-             ["person", "recording", "sign", "predicted", "predicted_mirrored", "predicted_reversed"],
-             prediction_rows)
+    header = ["person", "recording", "sign", "predicted", "predicted_mirrored", "predicted_reversed"]
+    for name in class_names:
+        header.append("p_" + name)
+    save_csv(out_dir / "predictions.csv", header, prediction_rows)
     save_csv(out_dir / "history.csv", ["person", "epoch", "loss", "val_accuracy"], history_rows)
     save_csv(out_dir / "over_time.csv", ["percent", "sign", "correct", "total"], over_time_rows)
 

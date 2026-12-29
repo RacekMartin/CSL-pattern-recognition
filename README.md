@@ -167,13 +167,13 @@ All commands are run from the repository root with the venv active. `[...]` = op
 ### Recording and extraction
 ```powershell
 # Find camera indices and their real fps (no parameters)
-python scripts\camera_check.py
+python scripts\recording\camera_check.py
 
 # Quick webcam test of MediaPipe detection (no parameters, q = quit)
-python scripts\landmark_detection_test_script.py
+python scripts\demo\landmark_detection_test_script.py
 
 # Record 3 cameras (SPACE = next sign, r = redo, q = quit)
-python scripts\record_new.py --participant F01 --session 1
+python scripts\recording\record_new.py --participant F01 --session 1
 #   --mode kolo|slova|dodatok   alphabet and numbers (default) / words / selected signs
 #   --signs S Š Q --repeat 3    only with --mode dodatok
 #   --cams 1 0 2                camera indices: center left right
@@ -181,10 +181,10 @@ python scripts\record_new.py --participant F01 --session 1
 #   --allow-missing             test with fewer cameras
 
 # Old recording protocol (R01-R08)
-python scripts\record_old.py --participant R01 --session 1 [--cams 1 0 2] [--seconds 60]
+python scripts\recording\record_old.py --participant R01 --session 1 [--cams 1 0 2] [--seconds 60]
 
 # Landmarks extraction from videos, produces: (.npz), recordings.csv, segments.csv
-python scripts\landmarks_extraction.py
+python scripts\extraction\landmarks_extraction.py
 #   --participant F01      only one person
 #   --camera stred         stred | lava | prava
 #   --videos-dir E:\...    where the videos are
@@ -201,16 +201,16 @@ python -c "import numpy as np; d = np.load('data/landmarks/R01_kolo1_stred.npz')
 ### Models
 ```powershell
 # Check timing of the signs in the segmentation windows
-python scripts\demonstration\check_windows.py [--prefix R]
+python scripts\demo\check_windows.py [--prefix R]
 
 # MLP: train, evaluate, save models\mlp_v1.joblib
-python scripts\demonstration\train_mlp.py
+python scripts\demo\train_mlp.py
 
 # MLP predictions -> results\mlp.csv (for graph comparison in jupyter nb)
-python scripts\demonstration\export_mlp.py
+python scripts\demo\export_mlp.py
 
 # LSTM: train and evaluate (needs a GPU), stores output into results\, models\
-python scripts\demonstration\train_lstm.py --prefix R
+python scripts\demo\train_lstm.py --prefix R
 #   --pooling mean|last    how the sign is summarised (default mean)
 #   --end-trim 10          cut frames off the end of each window
 #   --mirror --reverse     augmentation (left-handed, hacek both ways)
@@ -219,7 +219,7 @@ python scripts\demonstration\train_lstm.py --prefix R
 #   --allow-cpu            run without a GPU
 
 # All experiments at once (on SOPHIE, inside tmux)
-bash scripts/demonstration/run_all.sh
+bash scripts/demo/run_all.sh
 ```
 
 ### Demos and results
@@ -254,6 +254,6 @@ source venv/bin/activate
 python scripts/demonstration/<script_name>
 
 ```
-Skratkou ctrl+b sa stanie nieco ako ked vo VIMe zadas dvojbodku. Po stlaceni pismena D sa viez odpojit.
+Skratkou ctrl+b sa stanie nieco ako ked vo VIM zadas dvojbodku. Po stlaceni pismena D sa odpojis (dettach).
 To ze si v TMUXE vidis zelenym pasikom dole.
 
