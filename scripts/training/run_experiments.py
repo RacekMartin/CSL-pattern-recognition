@@ -16,7 +16,7 @@ from pathlib import Path
 SCRIPT_DIR = Path(__file__).resolve().parent
 ROOT = SCRIPT_DIR.parent.parent
 TRAIN_SCRIPT = SCRIPT_DIR / "train_lstm.py"
-MLP_SCRIPT = SCRIPT_DIR / "export_mlp.py"
+MLP_SCRIPT = SCRIPT_DIR / "train_mlp.py"
 RESULTS_DIR = ROOT / "results"
 RUNS_DIR = RESULTS_DIR / "runs"          # temporary, deleted when everything is finished
 MODELS_DIR = ROOT / "models"

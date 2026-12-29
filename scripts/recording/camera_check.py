@@ -5,7 +5,7 @@ WIDTH, HEIGHT, FPS = 1920, 1080, 30
 TEST_SECONDS = 5
 
 # Try indices 0-5, show a frame from each and measure its real fps
-for index in range(6):
+for index in range(3):
     camera = cv2.VideoCapture(index, cv2.CAP_DSHOW)
     if not camera.isOpened():
         print(f"{index}: neexistuje")
